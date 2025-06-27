@@ -1,0 +1,14 @@
+[build]
+target = 'x86_64-unknown-uefi'
+rustflags = ["-Cforce-unwind-tables", "-Cforce-frame-pointers", "-Cno-redzone"]
+
+[unstable]
+build-std = ["core", "compiler_builtins", "alloc", "panic_abort"]
+build-std-features = ["Compiler-builtins-mem"]
+
+# [target.<triple>.runner](https://doc.rust-lang.org/cargo/reference/config.html#targettriplerunner)
+## runnerの設定
+# cargo run などのコマンドを実行したとき，
+# コンパイル結果のバイナリをどのように実行するかを指定
+[target.'cfg(target_os = "uefi")']
+runner = "bash scripts/launch_qemu.sh" # 自分たちで書いたBashスクリプトを指定
