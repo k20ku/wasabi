@@ -20,4 +20,4 @@ qemu-system-x86_64 \
     -m 4G \
     -bios third_party/ovmf/RELEASEX64_OVMF.fd \
     -drive format=raw,file=fat:rw:mnt \
-    -drive isa-debug-exit,isobase=0xf4,isosize=0x01
+    -device isa-debug-exit,iobase=0xf4,iosize=0x01
