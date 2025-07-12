@@ -2,6 +2,7 @@
 #![no_main]
 #![feature(offset_of)] // offset_of!マクロが使いたい
 
+use core::arch::asm;
 use core::mem::offset_of;
 use core::mem::size_of;
 use core::ptr::null_mut;
@@ -9,6 +10,8 @@ use core::ptr::null_mut;
 /// 型の厳しいRustでの `void` 代用テクニック
 type EfiVoid = u8;
 type EfiHandle = u64;
+/// Resultはcoreクレートで用意されている非常に便利な型
+/// Tryトレイトを実装していて，?でResultやOptionでエラー処理などを簡潔に書ける．
 type Result<T> = core::result::Result<T, &'static str>; 
 /// static領域への参照文字列
 /// ということはグローバル変数にエラー用の文字列を用意している？
@@ -102,17 +105,6 @@ const _: () = assert!(size_of::<EfiGraphicsOutputProtocolPixelInfo>() == 36);
 
 /// END {EFI_GRAPHICS_OUTPUT_PROTOCOL} -----------------------------------------------------------------------------------------
 
-
-/// [Lifetime Elision（原著）](https://doc.rust-lang.org/1.6.0/book/lifetimes.html#lifetime-elision)
-/// [ライフタイムの省略(和訳)](https://doc.rust-jp.rs/rust-nomicon-ja/lifetime-elision.html)
-/// Rust自体は関数本体での強力なローカル型推論をサポートしている
-/// しかし，item signitures内でitem signitureだけに基づいて，型推論することは禁止されている．
-/// ただし，人間工学的な観点から考えてみると，次善の推論アルゴリズムが存在する．
-/// それを"lifetime elision"と呼ぶ
-/// それは関数シグニチャ内で適応され，かなり制限がかかってはいるが．
-/// 
-/// よくあるパターンをより易しく書けるように、Rust では関数シグネチャのライフタイムを省略できます。
-/// ライフタイムポジション とは、型の定義においてライフタイムを書ける場所のことです。
 fn locate_graphic_protocol<'a>(
     efi_system_table: &EfiSystemTable
 ) -> Result<&'a EfiGraphicsOutputProtocol<'a>> {
@@ -120,7 +112,7 @@ fn locate_graphic_protocol<'a>(
     let mut graphics_output_protocol = null_mut::<EfiGraphicsOutputProtocol>();
     // GUIDからプロトコルを検索
     let status = (efi_system_table.boot_services.locate_protocol)(
-        &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,
+        &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, // 検索したいプロトコルのGUIDへのポインタ
         null_mut::<EfiVoid>(),// 今回は使わないので可変null
         &mut graphics_output_protocol as *mut *mut EfiGraphicsOutputProtocol as *mut *mut EfiVoid,
     );
@@ -132,6 +124,10 @@ fn locate_graphic_protocol<'a>(
     }
 
     Ok(unsafe { &*graphics_output_protocol }) 
+}
+
+pub fn hlt() {
+    unsafe { asm!("hlt") }
 }
 
 #[no_mangle]
@@ -153,7 +149,9 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
     }
     // println!("Hello, world!");
     // sleep...
-    loop {}
+    loop {
+        hlt()
+    }
 }
 
 /// vram : Video RAM = modern types of video memory
@@ -166,5 +164,7 @@ use core::{panic::PanicInfo, slice};
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
-    loop {}
+    loop {
+        hlt()
+    }
 }
