@@ -7,17 +7,12 @@ use core::mem::offset_of;
 use core::mem::size_of;
 use core::ptr::null_mut;
 
-/// 型の厳しいRustでの `void` 代用テクニック
 type EfiVoid = u8;
 type EfiHandle = u64;
-/// Resultはcoreクレートで用意されている非常に便利な型
-/// Tryトレイトを実装していて，?でResultやOptionでエラー処理などを簡潔に書ける．
 type Result<T> = core::result::Result<T, &'static str>; 
-/// static領域への参照文字列
-/// ということはグローバル変数にエラー用の文字列を用意している？
 
 /// GUIDのひな型
-#[repr(C)] // かの共通言語C言語様の構造体と同じように扱う.UEFI互換のため
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EfiGuid {
     pub data0: u32, // 4 * 8 bit = 4B
@@ -27,7 +22,7 @@ struct EfiGuid {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[must_use] // なぜ必ず使う？
+#[must_use]
 #[repr(u64)] // C言語だと引数つきのenum型は扱えないので，これも引数は同じだけ．
 enum EfiStatus {
     Success = 0,
@@ -38,7 +33,7 @@ enum EfiStatus {
 /// このEFI Boot Service Table の中に書かれている．
 #[repr(C)]
 struct EfiBootServiceTable {
-    _reserved0: [u64; 40], // 君は何？
+    _reserved0: [u64; 40],
     locate_protocol: extern "win64" fn( // 君はGUIDからプロトコルを検索してくれるんだね．
         protocol: *const EfiGuid, // ただの1Byte整数
         registration: *const EfiVoid,
@@ -48,9 +43,7 @@ struct EfiBootServiceTable {
 
 const _: () = assert!(offset_of!(EfiBootServiceTable, locate_protocol) == 320);
 
-/// [EFI System Table](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html#efi-boot-services-table)
-/// 聖典 UEFI Specification
-/// そして，EFI Boot Service Table は EFI System Table の中に書かれてある．
+/// https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html#efi-boot-services-table
 #[repr(C)]
 struct EfiSystemTable {
     _reserved0: [u64; 12], // 64bit * 12 = 4*16*12 = 16*12 B
@@ -59,11 +52,8 @@ struct EfiSystemTable {
 
 const _: () = assert!(offset_of!(EfiSystemTable, boot_services) == 96);
 /// BEGIN{EFI_GRAPHICS_OUTPUT_PROTOCOL} ------------------------------------------------------------------------------------------------------
-/// 
-/// [12.9.2. EFI_GRAPHICS_OUTPUT_PROTOCOL](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#efi-graphics-output-protocol)
 
-/// 実際の仕様書通りのGUIDを定める．（仕様で決まってる）
-/// [EFI_GRAPHICS_OUTPUT_PROTOCOL](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#efi-graphics-output-protocol)
+/// https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#efi-graphics-output-protocol
 const EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data0: 0x9042a9de,
     data1: 0x23dc,
@@ -116,9 +106,7 @@ fn locate_graphic_protocol<'a>(
         null_mut::<EfiVoid>(),// 今回は使わないので可変null
         &mut graphics_output_protocol as *mut *mut EfiGraphicsOutputProtocol as *mut *mut EfiVoid,
     );
-    // UEFIのAPI自体がCベースで設計されているため、あちらでは「void**にとりあえず突っ込めるならOK」という思想が基本にある
     // &mut *mut EfiGraphicsOutputProtocol -> *mut *mut EfiGraphicsOutputProtocolへのキャスト
-    // よくC言語で行われているような，ポインタはアドレスさえわかってれば型なんて関係ない的なキャスト
     if status != EfiStatus::Success {
         return Err("Failed to locate graphics output protocol");
     }
@@ -132,7 +120,6 @@ pub fn hlt() {
 
 #[no_mangle]
 fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
-    // 
     let efi_graphics_output_protocol = locate_graphic_protocol(efi_system_table).unwrap(); // locate_graphic_protocol(..)はあるものと仮定
 
     // get (addr, size) of framebuffer
@@ -141,7 +128,10 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
     // restore frame_buffer: [u32] from its addr and size
     let vram = unsafe {
         // Caution!: This operates directlly VRAM through a raw pointer of it!
-        slice::from_raw_parts_mut(vram_addr as *mut u32, vram_byte_size / size_of::<u32>())
+        slice::from_raw_parts_mut(
+            vram_addr as *mut u32,
+            vram_byte_size / size_of::<u32>()
+        )
     };
     // paint white all the pixels in frame_buffer.
     for e in vram {
