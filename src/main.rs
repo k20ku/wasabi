@@ -3,13 +3,15 @@
 #![feature(offset_of)] // offset_of!マクロが使いたい
 
 use core::arch::asm;
+use core::cmp::min;
 use core::mem::offset_of;
 use core::mem::size_of;
+use core::panic::PanicInfo;
 use core::ptr::null_mut;
 
 type EfiVoid = u8;
 type EfiHandle = u64;
-type Result<T> = core::result::Result<T, &'static str>; 
+type Result<T> = core::result::Result<T, &'static str>;
 
 /// GUIDのひな型
 #[repr(C)]
@@ -18,7 +20,7 @@ struct EfiGuid {
     pub data0: u32, // 4 * 8 bit = 4B
     pub data1: u16, // 2 * 8 bit = 2B
     pub data2: u16,
-    pub data3: [u8; 8],// 64bit!
+    pub data3: [u8; 8], // 64bit!
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,13 +30,13 @@ enum EfiStatus {
     Success = 0,
 }
 
-
 /// GUIDからプロトコルを検索する関数 `locate_protocol()`のアドレスは
 /// このEFI Boot Service Table の中に書かれている．
 #[repr(C)]
 struct EfiBootServiceTable {
     _reserved0: [u64; 40],
-    locate_protocol: extern "win64" fn( // 君はGUIDからプロトコルを検索してくれるんだね．
+    locate_protocol: extern "win64" fn(
+        // 君はGUIDからプロトコルを検索してくれるんだね．
         protocol: *const EfiGuid, // ただの1Byte整数
         registration: *const EfiVoid,
         interface: *mut *mut EfiVoid,
@@ -83,7 +85,7 @@ struct EfiGraphicsOutputProtocolMode<'a> {
 }
 #[repr(C)]
 #[derive(Debug)]
-struct EfiGraphicsOutputProtocolPixelInfo{
+struct EfiGraphicsOutputProtocolPixelInfo {
     version: u32,
     pub vertical_resolusion: u32,
     pub horizontal_resolusion: u32,
@@ -96,14 +98,14 @@ const _: () = assert!(size_of::<EfiGraphicsOutputProtocolPixelInfo>() == 36);
 /// END {EFI_GRAPHICS_OUTPUT_PROTOCOL} -----------------------------------------------------------------------------------------
 
 fn locate_graphic_protocol<'a>(
-    efi_system_table: &EfiSystemTable
+    efi_system_table: &EfiSystemTable,
 ) -> Result<&'a EfiGraphicsOutputProtocol<'a>> {
-    // 
+    //
     let mut graphics_output_protocol = null_mut::<EfiGraphicsOutputProtocol>();
     // GUIDからプロトコルを検索
     let status = (efi_system_table.boot_services.locate_protocol)(
         &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, // 検索したいプロトコルのGUIDへのポインタ
-        null_mut::<EfiVoid>(),// 今回は使わないので可変null
+        null_mut::<EfiVoid>(),              // 今回は使わないので可変null
         &mut graphics_output_protocol as *mut *mut EfiGraphicsOutputProtocol as *mut *mut EfiVoid,
     );
     // &mut *mut EfiGraphicsOutputProtocol -> *mut *mut EfiGraphicsOutputProtocolへのキャスト
@@ -111,7 +113,7 @@ fn locate_graphic_protocol<'a>(
         return Err("Failed to locate graphics output protocol");
     }
 
-    Ok(unsafe { &*graphics_output_protocol }) 
+    Ok(unsafe { &*graphics_output_protocol })
 }
 
 pub fn hlt() {
@@ -120,22 +122,13 @@ pub fn hlt() {
 
 #[no_mangle]
 fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
-    let efi_graphics_output_protocol = locate_graphic_protocol(efi_system_table).unwrap(); // locate_graphic_protocol(..)はあるものと仮定
-
-    // get (addr, size) of framebuffer
-    let vram_addr = efi_graphics_output_protocol.mode.frame_buffer_base;
-    let vram_byte_size = efi_graphics_output_protocol.mode.frame_buffer_size;
-    // restore frame_buffer: [u32] from its addr and size
-    let vram = unsafe {
-        // Caution!: This operates directlly VRAM through a raw pointer of it!
-        slice::from_raw_parts_mut(
-            vram_addr as *mut u32,
-            vram_byte_size / size_of::<u32>()
-        )
-    };
-    // paint white all the pixels in frame_buffer.
-    for e in vram {
-        *e = 0xffffff;
+    let mut vram = init_vram(efi_system_table).expect("init_vram failed");
+    for y in 0..vram.height {
+        for x in 0..vram.width {
+            if let Some(pixcel) = vram.pixcel_at_mut(x, y) {
+                *pixcel = 0x00ff00;
+            }
+        }
     }
     // println!("Hello, world!");
     // sleep...
@@ -150,11 +143,91 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
 /// dual-ports: one for the CPU and one for the video display controller (VDC)
 /// origial one phased out and then, today, the term "VRAM" can refer to modern types of video memory as well
 
-use core::{panic::PanicInfo, slice};
-
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
         hlt()
     }
+}
+
+/// abstract the 1-dim vram to the 2-dim image.
+/// ## Diagram
+/// ``````
+/// 1-dim vram
+/// (| | | |....| | |)
+/// -> (to)
+/// 2-dim image
+/// (
+/// | | | ... | | |
+/// | | | ... | | |
+/// ...
+/// | | | ... | | |
+/// )
+trait Bitmap {
+    fn pixcels_per_line(&self) -> i64; // 一行にいくつピクセルが並んでるか (| | |...| | |)
+    fn bytes_per_pixcel(&self) -> i64; // ピクセル自体は何byteか (|++...++|)
+    fn width(&self) -> i64;
+    fn height(&self) -> i64;
+    fn buf_mut(&mut self) -> *mut u8;
+    /// # Safety
+    ///
+    /// Returned pointer is valid as log as the given coordinates are valid
+    /// which means that passing is_in_*_range tests.
+    unsafe fn unchecked_pixcel_at_mut(&mut self, x: i64, y: i64) -> *mut u32 {
+        //
+        // (y(縦) * | | .. | | + x(横)) * (|++...++|)
+        //
+        self.buf_mut()
+            .add(((y * self.pixcels_per_line() + x) * self.bytes_per_pixcel()) as usize)
+            as *mut u32
+    }
+    fn pixcel_at_mut(&mut self, x: i64, y: i64) -> Option<&mut u32> {
+        if self.is_in_x_range(x) && self.is_in_y_range(y) {
+            // SAFETY: (x, y) is always validated by checkes above.
+            unsafe { Some(&mut *(self.unchecked_pixcel_at_mut(x, y))) }
+        } else {
+            None
+        }
+    }
+    fn is_in_x_range(&self, px: i64) -> bool {
+        0 <= px && px < min(self.width(), self.pixcels_per_line())
+    }
+    fn is_in_y_range(&self, py: i64) -> bool {
+        0 <= py && py < self.height()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VramBufferInfo {
+    buf: *mut u8,
+    width: i64,
+    height: i64,
+    pixcels_per_line: i64,
+}
+
+impl Bitmap for VramBufferInfo {
+    fn bytes_per_pixcel(&self) -> i64 {
+        4
+    }
+    fn pixcels_per_line(&self) -> i64 {
+        self.pixcels_per_line
+    }
+    fn width(&self) -> i64 {
+        self.width
+    }
+    fn height(&self) -> i64 {
+        self.height
+    }
+    fn buf_mut(&mut self) -> *mut u8 {
+        self.buf
+    }
+}
+fn init_vram(efi_system_table: &EfiSystemTable) -> Result<VramBufferInfo> {
+    let gp = locate_graphic_protocol(efi_system_table)?;
+    Ok(VramBufferInfo {
+        buf: gp.mode.frame_buffer_base as *mut u8,
+        width: gp.mode.info.horizontal_resolusion as i64, // UEFIのGPがu32固定なので安全性のため高レイヤーではアップキャスト
+        height: gp.mode.info.vertical_resolusion as i64,
+        pixcels_per_line: gp.mode.info.pixels_per_scan_line as i64,
+    })
 }
