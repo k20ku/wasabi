@@ -16,7 +16,9 @@ mkdir -p mnt/EFI/BOOT/
 cp "${PATH_TO_EFI}" mnt/EFI/BOOT/BOOTX64.EFI
 
 # 3. qemu起動
+# 
 qemu-system-x86_64 \
+    -enable-kvm \
     -m 4G \
     -bios third_party/ovmf/RELEASEX64_OVMF.fd \
     -drive format=raw,file=fat:rw:mnt \
