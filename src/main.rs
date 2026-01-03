@@ -83,12 +83,14 @@ struct EfiGraphicsOutputProtocolMode<'a> {
     pub frame_buffer_base: usize, // frame_buffer の開始アドレス（base）
     pub frame_buffer_size: usize, // frame_buffer のバイト単位の大きさ（size）
 }
+
+// https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#graphics-output-protocol:~:text=physical%20frame%20buffer.-,PixelFormatMax,-Valid%20EFI_GRAPHICS_PIXEL_FORMAT%20enum
 #[repr(C)]
 #[derive(Debug)]
 struct EfiGraphicsOutputProtocolPixelInfo {
     version: u32,
-    pub vertical_resolusion: u32,
     pub horizontal_resolusion: u32,
+    pub vertical_resolusion: u32,
     _padding0: [u32; 5],
     pub pixels_per_scan_line: u32,
 }
@@ -125,8 +127,22 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
     let mut vram = init_vram(efi_system_table).expect("init_vram failed");
     for y in 0..vram.height {
         for x in 0..vram.width {
-            if let Some(pixcel) = vram.pixcel_at_mut(x, y) {
-                *pixcel = 0x00ff00;
+            if let Some(pixel) = vram.pixel_at_mut(x, y) {
+                *pixel = 0x00ff00;
+            }
+        }
+    }
+    for y in 0..vram.height/2 {
+        for x in 0..vram.width/2 {
+            if let Some(pixel) = vram.pixel_at_mut(x, y) {
+                *pixel = 0xff0000;
+            }
+        }
+    }
+    for y in 0..vram.height/4 {
+        for x in 0..vram.width/4 {
+            if let Some(pixel) = vram.pixel_at_mut(x, y) {
+                *pixel = 0x0000ff;
             }
         }
     }
@@ -152,7 +168,7 @@ fn panic(_info: &PanicInfo) -> ! {
 
 /// abstract the 1-dim vram to the 2-dim image.
 /// ## Diagram
-/// ``````
+/// ```
 /// 1-dim vram
 /// (| | | |....| | |)
 /// -> (to)
@@ -163,9 +179,10 @@ fn panic(_info: &PanicInfo) -> ! {
 /// ...
 /// | | | ... | | |
 /// )
+/// ```
 trait Bitmap {
-    fn pixcels_per_line(&self) -> i64; // 一行にいくつピクセルが並んでるか (| | |...| | |)
-    fn bytes_per_pixcel(&self) -> i64; // ピクセル自体は何byteか (|++...++|)
+    fn bytes_per_pixel(&self) -> i64; // ピクセル自体は何byteか (|++...++|)
+    fn pixels_per_line(&self) -> i64; // 一行にいくつピクセルが並んでるか (| | |...| | |)
     fn width(&self) -> i64;
     fn height(&self) -> i64;
     fn buf_mut(&mut self) -> *mut u8;
@@ -173,24 +190,25 @@ trait Bitmap {
     ///
     /// Returned pointer is valid as log as the given coordinates are valid
     /// which means that passing is_in_*_range tests.
-    unsafe fn unchecked_pixcel_at_mut(&mut self, x: i64, y: i64) -> *mut u32 {
+    unsafe fn unchecked_pixel_at_mut(&mut self, x: i64, y: i64) -> *mut u32 {
         //
         // (y(縦) * | | .. | | + x(横)) * (|++...++|)
         //
-        self.buf_mut()
-            .add(((y * self.pixcels_per_line() + x) * self.bytes_per_pixcel()) as usize)
-            as *mut u32
+        self.buf_mut().add(
+            ((y * self.pixels_per_line() + x) * self.bytes_per_pixel() )
+             as usize, 
+        ) as *mut u32
     }
-    fn pixcel_at_mut(&mut self, x: i64, y: i64) -> Option<&mut u32> {
+    fn pixel_at_mut(&mut self, x: i64, y: i64) -> Option<&mut u32> {
         if self.is_in_x_range(x) && self.is_in_y_range(y) {
             // SAFETY: (x, y) is always validated by checkes above.
-            unsafe { Some(&mut *(self.unchecked_pixcel_at_mut(x, y))) }
+            unsafe { Some(&mut *(self.unchecked_pixel_at_mut(x, y))) }
         } else {
             None
         }
     }
     fn is_in_x_range(&self, px: i64) -> bool {
-        0 <= px && px < min(self.width(), self.pixcels_per_line())
+        0 <= px && px < min(self.width(), self.pixels_per_line())
     }
     fn is_in_y_range(&self, py: i64) -> bool {
         0 <= py && py < self.height()
@@ -202,15 +220,15 @@ struct VramBufferInfo {
     buf: *mut u8,
     width: i64,
     height: i64,
-    pixcels_per_line: i64,
+    pixels_per_line: i64,
 }
 
 impl Bitmap for VramBufferInfo {
-    fn bytes_per_pixcel(&self) -> i64 {
+    fn bytes_per_pixel(&self) -> i64 {
         4
     }
-    fn pixcels_per_line(&self) -> i64 {
-        self.pixcels_per_line
+    fn pixels_per_line(&self) -> i64 {
+        self.pixels_per_line
     }
     fn width(&self) -> i64 {
         self.width
@@ -228,6 +246,7 @@ fn init_vram(efi_system_table: &EfiSystemTable) -> Result<VramBufferInfo> {
         buf: gp.mode.frame_buffer_base as *mut u8,
         width: gp.mode.info.horizontal_resolusion as i64, // UEFIのGPがu32固定なので安全性のため高レイヤーではアップキャスト
         height: gp.mode.info.vertical_resolusion as i64,
-        pixcels_per_line: gp.mode.info.pixels_per_scan_line as i64,
+        pixels_per_line: gp.mode.info.pixels_per_scan_line as i64,
+        // pixcels_per_line: 700,
     })
 }
