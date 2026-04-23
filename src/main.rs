@@ -130,25 +130,33 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
     fill_rect(&mut vram, 0x000000, 0, 0, vw, vh).expect("fill_rect failed!");
     fill_rect(&mut vram, 0xff0000, 32, 32, 32, 32).expect("fill_rect failed!");
     fill_rect(&mut vram, 0x00ff00, 64, 64, 64, 64).expect("fill_rect failed!");
-    fill_rect(&mut vram, 0x0000ff, 64 * 2, 64 * 2, 64 * 2, 64 * 2)
-    .expect("fill_rect failed!");
+    fill_rect(&mut vram, 0x0000ff, 64 * 2, 64 * 2, 64 * 2, 64 * 2).expect("fill_rect failed!");
 
     for i in 0..256 {
         let _ = draw_point(&mut vram, 0x010101 * i as u32, i, i);
     }
 
+    let grid_size: i64 = 32;
+    let rect_size: i64 = grid_size * 8;
+    for i in (0..=rect_size).step_by(grid_size as usize) {
+        let _ = draw_line(&mut vram, 0xff0000, 0, i, rect_size, i);
+        let _ = draw_line(&mut vram, 0xff0000, i, 0, i, rect_size);
+    }
+
+    let cx = rect_size / 2;
+    let cy = rect_size / 2;
+    for i in (0..=rect_size).step_by(grid_size as usize) {
+        let _ = draw_line(&mut vram, 0xffff00, cx, cy, 0, i);
+        let _ = draw_line(&mut vram, 0x00ffff, cx, cy, i, 0);
+        let _ = draw_line(&mut vram, 0xff00ff, cx, cy, rect_size, i);
+        let _ = draw_line(&mut vram, 0xffffff, cx, cy, i, rect_size);
+    }
     // println!("Hello, world!");
     // sleep...
     loop {
         hlt()
     }
 }
-
-/// vram : Video RAM = modern types of video memory
-/// originally "VRAM" refers to a type of dual-ported RAM derived from DRAM (dynamic RAM)
-/// during mid-1980s and mid-1990s, used to store the framebuffer in graphics card.
-/// dual-ports: one for the CPU and one for the video display controller (VDC)
-/// origial one phased out and then, today, the term "VRAM" can refer to modern types of video memory as well
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -185,10 +193,9 @@ trait Bitmap {
         //
         // (y(縦) * | | .. | | + x(横)) * (|++...++|)
         //
-        self.buf_mut().add(
-            ((y * self.pixels_per_line() + x) * self.bytes_per_pixel() )
-             as usize, 
-        ) as *mut u32
+        self.buf_mut()
+            .add(((y * self.pixels_per_line() + x) * self.bytes_per_pixel()) as usize)
+            as *mut u32
     }
     fn pixel_at_mut(&mut self, x: i64, y: i64) -> Option<&mut u32> {
         if self.is_in_x_range(x) && self.is_in_y_range(y) {
@@ -238,46 +245,86 @@ fn init_vram(efi_system_table: &EfiSystemTable) -> Result<VramBufferInfo> {
         width: gp.mode.info.horizontal_resolusion as i64, // UEFIのGPがu32固定なので安全性のため高レイヤーではアップキャスト
         height: gp.mode.info.vertical_resolusion as i64,
         pixels_per_line: gp.mode.info.pixels_per_scan_line as i64,
-        // pixcels_per_line: 700,
     })
 }
 
 /// # Safety
-/// 
+///
 /// (x, y) must be a valid point in the buf
-unsafe fn unchecked_draw_point<T: Bitmap>(
-    buf :&mut T,
-    color: u32,
-    x: i64, y: i64,
-) {
+unsafe fn unchecked_draw_point<T: Bitmap>(buf: &mut T, color: u32, x: i64, y: i64) {
     *buf.unchecked_pixel_at_mut(x, y) = color;
 }
 
-fn draw_point<T: Bitmap>(
-    buf: &mut T,
-    color: u32,
-    x: i64, y: i64,
-) -> Result<()> {
-    *(buf.pixel_at_mut(x, y).ok_or("pixel point is Out of Range!")?) = color;
+fn draw_point<T: Bitmap>(buf: &mut T, color: u32, x: i64, y: i64) -> Result<()> {
+    *(buf
+        .pixel_at_mut(x, y)
+        .ok_or("pixel point is Out of Range!")?) = color;
     Ok(())
 }
 
-fn fill_rect<T: Bitmap>(
-    buf :&mut T,
-    color: u32,
-    px: i64, py: i64,
-    w: i64, h: i64,
-) -> Result<()> {
-    if !buf.is_in_x_range(px) || !buf.is_in_y_range(py)
-        || !buf.is_in_x_range(px + w - 1) || !buf.is_in_y_range(py + h - 1)
+fn fill_rect<T: Bitmap>(buf: &mut T, color: u32, px: i64, py: i64, w: i64, h: i64) -> Result<()> {
+    if !buf.is_in_x_range(px)
+        || !buf.is_in_y_range(py)
+        || !buf.is_in_x_range(px + w - 1)
+        || !buf.is_in_y_range(py + h - 1)
     {
-        return Err("view_rect: Out of Range")
+        return Err("view_rect: Out of Range");
     }
     for y in py..py + h {
         for x in px..px + w {
             unsafe {
                 unchecked_draw_point(buf, color, x, y);
             }
+        }
+    }
+    Ok(())
+}
+/// ## Calculation
+/// ```
+/// ib = floor((db/da) * ia + 0.5)
+/// <=> ib = floor((2 * db * ia + da) / (2 * da))
+/// ```
+/// Since `/` for i64 operation rounds towards zero (`floor`) due to https://doc.rust-lang.org/std/primitive.i64.html#impl-Div-for-i64,
+/// ```
+/// <=> ib = (2 * db * ia + da) / da / 2
+/// ```
+fn calc_slope_point(da: i64, db: i64, ia: i64) -> Option<i64> {
+    if da < db {
+        None
+    } else if da == 0 {
+        Some(0)
+    } else if (0..=da).contains(&ia) {
+        Some((2 * db * ia + da) / da / 2)
+    } else {
+        None
+    }
+}
+
+fn draw_line<T: Bitmap>(buf: &mut T, color: u32, x0: i64, y0: i64, x1: i64, y1: i64) -> Result<()> {
+    if !buf.is_in_x_range(x0)
+        || !buf.is_in_x_range(x1)
+        || !buf.is_in_y_range(y0)
+        || !buf.is_in_y_range(y1)
+    {
+        return Err("draw_line terminal points out of range");
+    }
+
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let sign_x = (x1 - x0).signum();
+    let sign_y = (y1 - y0).signum();
+
+    if dx > dy {
+        for (rx, ry) in
+            (0..dx).flat_map(|in_x| calc_slope_point(dx, dy, in_x).map(|in_y| (in_x, in_y)))
+        {
+            draw_point(buf, color, x0 + rx * sign_x, y0 + ry * sign_y)?;
+        }
+    } else {
+        for (rx, ry) in
+            (0..dy).flat_map(|in_y| calc_slope_point(dy, dx, in_y).map(|in_x| (in_x, in_y)))
+        {
+            draw_point(buf, color, x0 + rx * sign_x, y0 + ry * sign_y)?;
         }
     }
     Ok(())
