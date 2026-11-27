@@ -13,7 +13,7 @@ type EfiVoid = u8;
 type EfiHandle = u64;
 type Result<T> = core::result::Result<T, &'static str>;
 
-/// GUIDのひな型
+/// GUID wrapper
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EfiGuid {
@@ -36,8 +36,8 @@ enum EfiStatus {
 struct EfiBootServiceTable {
     _reserved0: [u64; 40],
     locate_protocol: extern "win64" fn(
-        // 君はGUIDからプロトコルを検索してくれるんだね．
-        protocol: *const EfiGuid, // ただの1Byte整数
+        // search for the protocol from GUID
+        protocol: *const EfiGuid, // 1 Byte
         registration: *const EfiVoid,
         interface: *mut *mut EfiVoid,
     ) -> EfiStatus,
@@ -155,10 +155,16 @@ fn efi_main(_image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
     for (i, c) in "ABCDEF".chars().enumerate() {
         draw_font_fg(&mut vram, i as i64 * 16 + 256, i as i64 * 16, 0xffffff, c);
     }
-    // println!("Hello, world!");
+    draw_str_fg(&mut vram, 256, 256, 0xffffff, "Hello World");
     // sleep...
     loop {
         hlt()
+    }
+}
+
+fn draw_str_fg<T: Bitmap>(buf: &mut T, x: i64, y: i64, color: u32, s: &str) {
+    for (i, c) in s.chars().enumerate() {
+        draw_font_fg(buf, x + i as i64 * 8, y, color, c);
     }
 }
 
