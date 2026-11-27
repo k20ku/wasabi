@@ -2,4 +2,4 @@
 
 Original: https://github.com/hikalium/wasabi
 
-![./resources/writeln.png]
+![wasabi gui writeln "i={i}"](./resources/writeln.png)
