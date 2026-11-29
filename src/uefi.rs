@@ -57,7 +57,21 @@ pub struct EfiBootServiceTable {
         // OUT UINT32
         descripter_version: *mut u32,
     ) -> EfiStatus,
-    _reserved1: [u64; 32],
+    _reserved1: [u64; 21],
+    /// https://uefi.org/specs/UEFI/2.11/07_Services_Boot_Services.html#efi-boot-services-exitbootservices
+    ///
+    /// ```c
+    /// EFI_STATUS
+    /// (EFIAPI *EFI_EXIT_BOOT_SERVICES) (
+    ///     IN EFI_HANDLE                       ImageHandle,
+    ///     IN UINTN                            MapKey
+    ///     );
+    /// ```
+    exit_boot_services: extern "win64" fn(
+        image_handle: EfiHandle, // IN
+        map_key: usize,          // IN
+    ) -> EfiStatus,
+    _reserved4: [u64; 10],
     /// https://uefi.org/specs/UEFI/2.11/07_Services_Boot_Services.html#efi-boot-services-locateprotocol
     ///
     /// ```c
@@ -78,6 +92,7 @@ pub struct EfiBootServiceTable {
 }
 
 const _: () = assert!(offset_of!(EfiBootServiceTable, get_memory_map) == 56);
+const _: () = assert!(offset_of!(EfiBootServiceTable, exit_boot_services) == 232);
 const _: () = assert!(offset_of!(EfiBootServiceTable, locate_protocol) == 320);
 
 impl EfiBootServiceTable {
@@ -222,6 +237,21 @@ impl<'a> Iterator for MemoryMapIterator<'a> {
     }
 }
 
+pub fn exit_from_efi_boot_services(
+    image_handle: EfiHandle,
+    efi_system_table: &EfiSystemTable,
+    memory_map: &mut MemoryMapHolder,
+) {
+    loop {
+        let status = efi_system_table.boot_services.get_memory_map(memory_map);
+        assert_eq!(status, EfiStatus::Success);
+        let status =
+            (efi_system_table.boot_services.exit_boot_services)(image_handle, memory_map.map_key);
+        if status == EfiStatus::Success {
+            break;
+        }
+    }
+}
 /// https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#efi-graphics-output-protocol
 const EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data0: 0x9042a9de,
